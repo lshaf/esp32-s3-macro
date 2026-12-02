@@ -16,9 +16,15 @@ static const uint32_t DEBOUNCE_MS = 40;
 static const uint32_t KEY_HOLD_MS = 15;     // how long a KEY combo is held
 static const uint32_t CLICK_HOLD_MS = 30;   // how long a CLICK button is held
 static const size_t   MAX_MACRO   = 16384;  // bytes, all slots together
+static const size_t   MAX_LINE    = 1024;   // longest serial / macro line
+static const int32_t  MAX_MOVE    = 10000;  // MOVE limit per axis, keeps loop() responsive
+static const uint32_t RX_TIMEOUT_MS = 3000; // abandon an upload that stops arriving
+// All pins and macros live in one file, in the same @SAVED / @SLOT format the
+// serial protocol uses, so a save replaces everything at once.
+static const char*    CONFIG_FILE = "/config.txt";
+static const char*    CONFIG_TMP  = "/config.tmp";
 static const char*    LEGACY_FILE = "/macro.txt";  // single macro of older firmware
-static const char*    PINS_FILE   = "/pins.cfg";   // one "<gpio> <toggle|hold>" per slot
-static const char*    STAMP_FILE  = "/macro.ts";   // save time sent by the editor
+static const char*    LEGACY_STAMP = "/macro.ts";
 
 static const char* DEFAULT_MACRO =
     "# Tap Up arrow until the button is pressed again\n"
@@ -49,9 +55,15 @@ struct Cmd {
 // A trigger pin and the macro it runs.
 //   toggle: press to start, press again to stop
 //   hold:   runs while the button is held, stops on release
+//   once:   each press runs the macro one time (a bare LOOP ends it instead of
+//           repeating); pressing again while it runs restarts it
+enum Mode : uint8_t { M_TOGGLE, M_HOLD, M_ONCE };
+static const char* MODE_NAMES[] = {"toggle", "hold", "once"};
+
 struct Slot {
   uint8_t pin  = DEFAULT_PIN;
-  bool    hold = false;
+  Mode    mode = M_TOGGLE;
+  bool    valid = true;  // false = malformed @SLOT line
   String  text;
   std::vector<Cmd> program;
   int      lastReading  = HIGH;
@@ -191,6 +203,10 @@ bool parseLine(String line, std::vector<Cmd>& out, String& err) {
       err = "MOVE needs x y";
       return false;
     }
+    if (abs(c.a) > MAX_MOVE || abs(c.b) > MAX_MOVE) {
+      err = "MOVE x and y must be between -" + String(MAX_MOVE) + " and " + String(MAX_MOVE);
+      return false;
+    }
   } else if (op == "CLICK" || op == "DOUBLECLICK") {
     c.type = C_CLICK;
     c.b = op == "CLICK" ? 1 : 2;
@@ -250,8 +266,6 @@ bool compile(const String& text, std::vector<Cmd>& prog, int slot) {
 }
 
 // ── Storage ─────────────────────────────────────────────────────────────────
-String slotFile(size_t i) { return "/m" + String(i) + ".txt"; }
-
 String readFile(const char* path) {
   String out;
   File f = LittleFS.open(path, "r");
@@ -260,6 +274,26 @@ String readFile(const char* path) {
     f.close();
   }
   return out;
+}
+
+// Parses "<gpio> <toggle|hold|once>" (the part after "@SLOT ").
+bool parseSlot(String args, Slot& s) {
+  args.trim();
+  int sp = args.indexOf(' ');
+  if (sp < 0) return false;
+  int32_t pin;
+  String mode = args.substring(sp + 1);
+  mode.trim();
+  mode.toLowerCase();
+  if (!parseInt(args.substring(0, sp), pin) || pin < 0 || pin > 254) return false;
+  for (uint8_t m = 0; m < 3; m++) {
+    if (mode == MODE_NAMES[m]) {
+      s.pin  = pin;
+      s.mode = (Mode)m;
+      return true;
+    }
+  }
+  return false;
 }
 
 void setupPins() {
@@ -273,53 +307,61 @@ void setupPins() {
 
 void loadConfig() {
   slots.clear();
-  if (LittleFS.exists(PINS_FILE)) {
-    File f = LittleFS.open(PINS_FILE, "r");
-    while (f && f.available() && slots.size() < MAX_SLOTS) {
-      String line = f.readStringUntil('\n');
-      line.trim();
-      int sp = line.indexOf(' ');
-      if (sp < 0) continue;
-      int pin = line.substring(0, sp).toInt();
-      if (!pinAllowed(pin)) continue;
-      Slot s;
-      s.pin  = pin;
-      s.hold = line.substring(sp + 1) == "hold";
-      s.text = readFile(slotFile(slots.size()).c_str());
-      slots.push_back(s);
+  savedAt = "";
+  if (LittleFS.exists(CONFIG_FILE)) {
+    String all = readFile(CONFIG_FILE);
+    bool keep = false;  // text lines belong to an accepted slot
+    int start = 0;
+    while (start < (int)all.length()) {
+      int nl = all.indexOf('\n', start);
+      if (nl < 0) nl = all.length();
+      String line = all.substring(start, nl);
+      start = nl + 1;
+      if (line.startsWith("@SAVED ")) {
+        savedAt = line.substring(7);
+      } else if (line.startsWith("@SLOT ")) {
+        Slot s;
+        keep = parseSlot(line.substring(6), s) && pinAllowed(s.pin) && slots.size() < MAX_SLOTS;
+        if (keep) slots.push_back(s);
+      } else if (keep) {
+        slots.back().text += line + "\n";
+      }
     }
-    if (f) f.close();
   } else {
     Slot s;
     s.text = LittleFS.exists(LEGACY_FILE) ? readFile(LEGACY_FILE) : String(DEFAULT_MACRO);
     slots.push_back(s);
+    savedAt = readFile(LEGACY_STAMP);
   }
-  for (size_t i = 0; i < slots.size(); i++) compile(slots[i].text, slots[i].program, i);
-  savedAt = readFile(STAMP_FILE);
   savedAt.trim();
+  for (size_t i = 0; i < slots.size(); i++) {
+    if (!compile(slots[i].text, slots[i].program, i)) slots[i].program.clear();  // never run half a macro
+  }
   setupPins();
 }
 
 bool saveConfig(const std::vector<Slot>& list, const String& stamp) {
-  for (size_t i = 0; i < list.size(); i++) {
-    File f = LittleFS.open(slotFile(i), "w");
-    if (!f) return false;
-    f.print(list[i].text);
-    f.close();
+  String out;
+  if (stamp.length()) out += "@SAVED " + stamp + "\n";
+  for (const Slot& s : list) {
+    out += "@SLOT " + String(s.pin) + " " + MODE_NAMES[s.mode] + "\n";
+    out += s.text;
+    if (s.text.length() && !s.text.endsWith("\n")) out += "\n";
   }
-  for (size_t i = list.size(); i < MAX_SLOTS; i++) {
-    if (LittleFS.exists(slotFile(i))) LittleFS.remove(slotFile(i));
+  File f = LittleFS.open(CONFIG_TMP, "w");
+  if (!f) return false;
+  size_t written = f.print(out);
+  f.close();
+  if (written != out.length()) {
+    LittleFS.remove(CONFIG_TMP);
+    return false;
   }
-  File p = LittleFS.open(PINS_FILE, "w");
-  if (!p) return false;
-  for (const Slot& s : list) p.printf("%u %s\n", s.pin, s.hold ? "hold" : "toggle");
-  p.close();
-  if (LittleFS.exists(LEGACY_FILE)) LittleFS.remove(LEGACY_FILE);
-  File t = LittleFS.open(STAMP_FILE, "w");
-  if (t) {
-    t.print(stamp);
-    t.close();
+  if (!LittleFS.rename(CONFIG_TMP, CONFIG_FILE)) {
+    LittleFS.remove(CONFIG_FILE);
+    if (!LittleFS.rename(CONFIG_TMP, CONFIG_FILE)) return false;
   }
+  if (LittleFS.exists(LEGACY_FILE))  LittleFS.remove(LEGACY_FILE);
+  if (LittleFS.exists(LEGACY_STAMP)) LittleFS.remove(LEGACY_STAMP);
   return true;
 }
 
@@ -345,15 +387,16 @@ void stopMacro() {
   Serial.println("@STATE idle");
 }
 
-void startMacro(size_t slot) {
+bool startMacro(size_t slot) {
   if (runningSlot >= 0) stopMacro();
-  if (slot >= slots.size() || slots[slot].program.empty()) return;
+  if (slot >= slots.size() || slots[slot].program.empty()) return false;
   runningSlot = slot;
   pc          = 0;
   waitUntil   = millis();
   loopLeft.assign(slots[slot].program.size(), 0);
   setLed();
   Serial.printf("@STATE running %u\n", (unsigned)slot);
+  return true;
 }
 
 void step() {
@@ -385,7 +428,10 @@ void step() {
     case C_SCROLL:      Mouse.move(0, 0, constrain(c.a, -127, 127)); break;
     case C_DO:          loopLeft[pc - 1] = c.a; break;
     case C_LOOP:
-      if (c.a < 0) pc = 0;
+      if (c.a < 0) {
+        if (slots[runningSlot].mode == M_ONCE) { stopMacro(); break; }
+        pc = 0;
+      }
       else if (program[c.a].a == 0 || --loopLeft[c.a] > 0) pc = c.a + 1;
       break;
   }
@@ -404,9 +450,10 @@ void pollButtons() {
     s.stableState = reading;
     bool isRunning = runningSlot == (int)i;
     if (reading == LOW) {
-      if (isRunning && !s.hold) stopMacro();
-      else if (!isRunning)      startMacro(i);
-    } else if (s.hold && isRunning) {
+      if (s.mode == M_ONCE)                     startMacro(i);  // restarts if running
+      else if (isRunning && s.mode == M_TOGGLE) stopMacro();
+      else if (!isRunning)                      startMacro(i);
+    } else if (s.mode == M_HOLD && isRunning) {
       stopMacro();
     }
   }
@@ -415,46 +462,63 @@ void pollButtons() {
 // ── Serial protocol (used by web/index.html) ────────────────────────────────
 //   @PING            -> @PONG macro-v2
 //   @GET             -> @SAVED <time> (if known), @BEGIN,
-//                       per slot: @SLOT <gpio> <toggle|hold> then its macro lines,
+//                       per slot: @SLOT <gpio> <toggle|hold|once> then its macro lines,
 //                       @END
 //   @PUT [time], then the same @SLOT blocks, @END
 //                    -> @ERR <slot> <line> <msg>... then @OK or @FAIL
 //                       (slot -1 = whole config, line 0 = the @SLOT line)
+//                       Any other @command during an upload abandons it, and so
+//                       does a pause longer than RX_TIMEOUT_MS.
 //   @RUN [slot] / @STOP -> @STATE running <slot> | @STATE idle
-String rxLine;
-bool   receiving = false;
+String   rxLine;
+bool     rxLineTooLong = false;
+bool     receiving = false;
+uint32_t rxLastMs  = 0;
 std::vector<Slot> rxSlots;
-size_t rxBytes = 0;
-String rxStamp;
-bool   rxOverflow = false;
-bool   rxOrphan   = false;  // macro text before the first @SLOT
+size_t   rxBytes = 0;
+String   rxStamp;
+bool     rxOverflow = false;
+bool     rxTooMany  = false;
+bool     rxLongLine = false;
+bool     rxOrphan   = false;  // macro text before the first @SLOT
+
+void failPut(const char* msg) {
+  receiving = false;
+  rxSlots.clear();
+  if (msg) Serial.printf("@ERR -1 0 %s\n", msg);
+  Serial.println("@FAIL");
+}
 
 void finishPut() {
-  receiving = false;
-  if (rxOverflow) { Serial.println("@ERR -1 0 macros too large"); Serial.println("@FAIL"); return; }
-  if (rxSlots.size() > MAX_SLOTS) {
+  if (rxOverflow) return failPut("macros too large");
+  if (rxLongLine) return failPut("a line is longer than 1024 characters");
+  if (rxTooMany) {
     Serial.printf("@ERR -1 0 at most %u pins\n", MAX_SLOTS);
-    Serial.println("@FAIL");
-    return;
+    return failPut(nullptr);
   }
   bool ok = true;
   if (rxOrphan) { Serial.println("@ERR -1 0 macro text before the first @SLOT"); ok = false; }
   for (size_t i = 0; i < rxSlots.size(); i++) {
     Slot& s = rxSlots[i];
-    if (!pinAllowed(s.pin)) {
+    if (!s.valid) {
+      Serial.printf("@ERR %u 0 bad @SLOT line (needs <gpio> toggle|hold|once)\n", (unsigned)i);
+      ok = false;
+    } else if (!pinAllowed(s.pin)) {
       Serial.printf("@ERR %u 0 GPIO%u cannot be used\n", (unsigned)i, s.pin);
       ok = false;
     }
     for (size_t j = 0; j < i; j++) {
-      if (rxSlots[j].pin == s.pin) {
-        Serial.printf("@ERR %u 0 GPIO%u is already used by pin %u\n", (unsigned)i, s.pin, (unsigned)j + 1);
+      if (s.valid && rxSlots[j].valid && rxSlots[j].pin == s.pin) {
+        Serial.printf("@ERR %u 0 GPIO%u is used by another pin\n", (unsigned)i, s.pin);
         ok = false;
+        break;
       }
     }
     if (!compile(s.text, s.program, i)) ok = false;
   }
-  if (!ok) { Serial.println("@FAIL"); return; }
-  if (!saveConfig(rxSlots, rxStamp)) { Serial.println("@ERR -1 0 flash write failed"); Serial.println("@FAIL"); return; }
+  if (!ok) return failPut(nullptr);
+  if (!saveConfig(rxSlots, rxStamp)) return failPut("flash write failed");
+  receiving = false;
   if (runningSlot >= 0) stopMacro();
   for (const Slot& s : slots) pinMode(s.pin, INPUT);
   slots.swap(rxSlots);
@@ -464,29 +528,42 @@ void finishPut() {
   Serial.printf("@OK saved %u pins\n", (unsigned)slots.size());
 }
 
-void handleLine(const String& line) {
+// Returns true if the line was consumed by the upload in progress.
+bool receiveLine(const String& line, bool tooLong) {
+  if (line == "@END") {
+    finishPut();
+    return true;
+  }
+  if (line.startsWith("@SLOT ")) {
+    if (rxSlots.size() >= MAX_SLOTS) { rxTooMany = true; return true; }
+    Slot s;
+    if (!parseSlot(line.substring(6), s)) { s.pin = 255; s.valid = false; }
+    rxSlots.push_back(s);
+    return true;
+  }
+  if (line.startsWith("@")) {
+    // Another command: the upload was cut off. @PUT starts a fresh one.
+    if (line.startsWith("@PUT")) { receiving = false; rxSlots.clear(); }
+    else failPut("upload interrupted");
+    return false;
+  }
+  if (tooLong) rxLongLine = true;
+  if (rxBytes + line.length() + 1 > MAX_MACRO) {
+    rxOverflow = true;
+  } else if (rxSlots.empty()) {
+    if (line.length()) rxOrphan = true;
+  } else if (!rxTooMany) {
+    rxSlots.back().text += line;
+    rxSlots.back().text += '\n';
+    rxBytes += line.length() + 1;
+  }
+  return true;
+}
+
+void handleLine(const String& line, bool tooLong) {
   if (receiving) {
-    if (line == "@END") {
-      finishPut();
-    } else if (line.startsWith("@SLOT ")) {
-      String a = line.substring(6);
-      a.trim();
-      int sp  = a.indexOf(' ');
-      int pin = (sp < 0 ? a : a.substring(0, sp)).toInt();
-      Slot s;
-      s.pin  = pin < 0 || pin > 254 ? 255 : pin;
-      s.hold = sp >= 0 && a.substring(sp + 1) == "hold";
-      rxSlots.push_back(s);
-    } else if (rxBytes + line.length() + 1 > MAX_MACRO) {
-      rxOverflow = true;
-    } else if (rxSlots.empty()) {
-      if (line.length()) rxOrphan = true;
-    } else {
-      rxSlots.back().text += line;
-      rxSlots.back().text += '\n';
-      rxBytes += line.length() + 1;
-    }
-    return;
+    rxLastMs = millis();
+    if (receiveLine(line, tooLong)) return;
   }
 
   if (line == "@PING") {
@@ -495,7 +572,7 @@ void handleLine(const String& line) {
     if (savedAt.length()) Serial.printf("@SAVED %s\n", savedAt.c_str());
     Serial.println("@BEGIN");
     for (const Slot& s : slots) {
-      Serial.printf("@SLOT %u %s\n", s.pin, s.hold ? "hold" : "toggle");
+      Serial.printf("@SLOT %u %s\n", s.pin, MODE_NAMES[s.mode]);
       Serial.print(s.text);
       if (s.text.length() && !s.text.endsWith("\n")) Serial.println();
     }
@@ -503,14 +580,19 @@ void handleLine(const String& line) {
   } else if (line == "@PUT" || line.startsWith("@PUT ")) {
     if (runningSlot >= 0) stopMacro();
     receiving  = true;
+    rxLastMs   = millis();
     rxOverflow = false;
+    rxTooMany  = false;
+    rxLongLine = false;
     rxOrphan   = false;
     rxBytes    = 0;
     rxSlots.clear();
     rxStamp    = line.substring(4);
     rxStamp.trim();
   } else if (line == "@RUN" || line.startsWith("@RUN ")) {
-    startMacro(line.length() > 4 ? line.substring(5).toInt() : 0);
+    int32_t slot = 0;
+    bool ok = line.length() <= 4 || parseInt(line.substring(5), slot);
+    if (!ok || slot < 0 || !startMacro(slot)) Serial.println("@STATE idle");
   } else if (line == "@STOP") {
     if (runningSlot >= 0) stopMacro();
   }
@@ -521,11 +603,19 @@ void pollSerial() {
     char ch = Serial.read();
     if (ch == '\r') continue;
     if (ch == '\n') {
-      handleLine(rxLine);
+      handleLine(rxLine, rxLineTooLong);
       rxLine = "";
-    } else if (rxLine.length() < 1024) {
+      rxLineTooLong = false;
+    } else if (rxLine.length() < MAX_LINE) {
       rxLine += ch;
+    } else {
+      rxLineTooLong = true;
     }
+  }
+  if (receiving && millis() - rxLastMs > RX_TIMEOUT_MS) {
+    failPut("upload timed out");
+    rxLine = "";
+    rxLineTooLong = false;
   }
 }
 
@@ -543,6 +633,8 @@ void setup() {
 
 void loop() {
   pollSerial();
+
+  if (receiving) { delay(1); return; }  // keep reading the upload, nothing else
 
   pollButtons();
 
