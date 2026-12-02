@@ -1,0 +1,609 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32-S3 Macro</title>
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<style>
+  :root {
+    --bg: #f6f6f4; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66;
+    --line: #dddcd6; --accent: #2f6fde; --ok: #1f8a4c; --bad: #c8372d;
+    --code-bg: #fbfbfa; --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161615; --panel: #1f1f1d; --text: #e9e8e3; --muted: #9a9993;
+      --line: #34332f; --accent: #6b9cf0; --ok: #4cc27f; --bad: #ef6b60;
+      --code-bg: #1a1a18;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.45 system-ui, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+           padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  h1 { font-size: 16px; margin: 0 8px 0 0; }
+  .status { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+  .dot.on { background: var(--ok); }
+  .dot.run { background: var(--accent); }
+  .spacer { flex: 1; }
+  .saved { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .saved b { color: var(--text); font-weight: 600; }
+  .saved .dirty { color: var(--bad); margin-left: 8px; }
+  button, select { font: inherit; padding: 6px 12px; border-radius: 6px; cursor: pointer;
+                   border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .45; cursor: default; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; padding: 16px 20px; }
+  @media (max-width: 820px) { main { grid-template-columns: 1fr; } }
+  .toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; align-items: center; }
+  .pins { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+  .pin { display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+  .pin.sel { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .pin .mode { color: var(--muted); }
+  .pin .mark { width: 7px; height: 7px; border-radius: 50%; }
+  .pin .mark.err { background: var(--bad); }
+  .pin .mark.run { background: var(--accent); }
+  .pinset { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px;
+            padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+  .pinset label { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+  .editor { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
+            background: var(--code-bg); height: 55vh; min-height: 300px; }
+  .gutter { padding: 10px 8px; text-align: right; color: var(--muted); user-select: none;
+            font: 13px/20px var(--mono); overflow: hidden; min-width: 40px;
+            border-right: 1px solid var(--line); white-space: pre; }
+  .gutter .err { color: var(--bad); font-weight: 700; }
+  textarea { flex: 1; border: 0; outline: 0; resize: none; padding: 10px 12px; background: transparent;
+             color: var(--text); font: 13px/20px var(--mono); white-space: pre; overflow: auto; }
+  .msgs { margin-top: 8px; font: 12.5px/1.5 var(--mono); }
+  .msgs .err { color: var(--bad); }
+  .msgs .ok { color: var(--ok); }
+  aside { display: flex; flex-direction: column; gap: 12px; align-self: start; }
+  aside section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+                  padding: 12px 14px; font-size: 13px; }
+  aside h2 { font-size: 13px; margin: 0 0 8px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  aside p { margin: 0 0 8px; color: var(--muted); }
+  aside code { font-family: var(--mono); font-size: 12.5px; }
+  .fw { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .fw a { color: var(--accent); }
+  dl { margin: 0; }
+  dt { font-family: var(--mono); font-size: 12.5px; margin-top: 8px; }
+  dd { margin: 2px 0 0 0; color: var(--muted); }
+  .note { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); }
+  details { margin-top: 12px; }
+  summary { cursor: pointer; color: var(--muted); }
+  #log { font: 12px/1.4 var(--mono); max-height: 160px; overflow: auto; color: var(--muted);
+         white-space: pre-wrap; margin-top: 6px; }
+  .banner { margin: 16px 20px 0; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--bad); color: var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>ESP32-S3 Macro</h1>
+  <div class="status"><span class="dot" id="dot"></span><span id="status">Not connected</span></div>
+  <div class="spacer"></div>
+  <div class="saved" id="saved"></div>
+  <button class="primary" id="btnConnect">Connect</button>
+</header>
+<div class="banner" id="noSerial" hidden>
+  This browser has no Web Serial. Open this page in <b>Chrome</b> or <b>Edge</b>.
+</div>
+
+<main>
+  <section>
+    <div class="pins" id="pins"></div>
+    <div class="pinset">
+      <label>GPIO <select id="pinGpio"></select></label>
+      <label>Mode
+        <select id="pinMode">
+          <option value="toggle">Toggle: press to start, press again to stop</option>
+          <option value="hold">Hold: runs while held</option>
+        </select>
+      </label>
+      <div class="spacer"></div>
+      <button id="btnRemove">Remove pin</button>
+    </div>
+    <div class="toolbar">
+      <button id="btnLoad" disabled>Load from device</button>
+      <button id="btnSave" class="primary" disabled>Save to device</button>
+      <button id="btnRun" disabled>&#9654; Test run</button>
+      <button id="btnStop" disabled>&#9632; Stop</button>
+      <div class="spacer"></div>
+      <select id="examples">
+        <option value="">Examples…</option>
+      </select>
+      <button id="btnOpen">Open file</button>
+      <button id="btnExport">Save file</button>
+      <input type="file" id="fileInput" accept=".txt" hidden>
+    </div>
+    <div class="editor">
+      <div class="gutter" id="gutter">1</div>
+      <textarea id="code" spellcheck="false" placeholder="Connect to the device, or pick an example"></textarea>
+    </div>
+    <div class="msgs" id="msgs"></div>
+    <details>
+      <summary>Device log</summary>
+      <div id="log"></div>
+    </details>
+  </section>
+
+  <aside>
+    <section>
+      <h2>Firmware</h2>
+      <div id="fwHosted" hidden>
+        <p>To install or update, put the board in download mode: hold <b>BOOT</b> and tap <b>RST</b>
+          (or plug it in while holding BOOT). Then click Install and pick its port.
+          Press <b>RST</b> when it finishes. Your macros are kept.</p>
+        <div class="fw">
+          <esp-web-install-button manifest="manifest.json" id="installer">
+            <button slot="activate" class="primary">Install firmware</button>
+            <span slot="unsupported">Use Chrome or Edge to install.</span>
+            <span slot="not-allowed">Open this page over https to install.</span>
+          </esp-web-install-button>
+          <a href="firmware/esp32-s3-macro.bin" download>Download .bin</a>
+        </div>
+        <p class="note" id="fwVersion"></p>
+      </div>
+      <p id="fwLocal">Install from the published page, or flash
+        <code>.pio/build/esp32-s3-supermini/esp32-s3-macro.bin</code> at <code>0x0</code>.</p>
+    </section>
+
+    <section>
+      <h2>Pins</h2>
+      <p>Wire a button from each GPIO to GND. Each pin runs its own macro.
+        Pressing another pin's button switches to its macro.</p>
+      <p><b>Toggle:</b> press to start, press again to stop.<br>
+        <b>Hold:</b> runs while the button is held, stops on release.</p>
+      <p>LED: red = idle, green = running.</p>
+    </section>
+
+    <section>
+      <h2>Commands</h2>
+      <dl>
+        <dt>STRING text</dt><dd>Type text</dd>
+        <dt>STRINGLN text</dt><dd>Type text, then Enter</dd>
+        <dt>KEY CTRL+SHIFT+ESC</dt><dd>Press a key or combo once</dd>
+        <dt>HOLD SHIFT</dt><dd>Hold key(s) down</dd>
+        <dt>RELEASE SHIFT</dt><dd>Release key(s). <code>RELEASE ALL</code> releases everything</dd>
+        <dt>DELAY 500</dt><dd>Wait, in milliseconds</dd>
+        <dt>MOVE 100 -50</dt><dd>Move mouse by x y (− is left / up)</dd>
+        <dt>CLICK RIGHT</dt><dd>Click LEFT (default), RIGHT, MIDDLE. Also <code>DOUBLECLICK</code></dd>
+        <dt>MOUSEDOWN / MOUSEUP</dt><dd>Hold / release a mouse button (for dragging)</dd>
+        <dt>SCROLL -3</dt><dd>Scroll wheel (+ up, − down)</dd>
+        <dt>DO 5 … LOOP</dt><dd>Repeat the lines between them 5 times. <code>DO</code> with no number repeats forever (until stopped). Can be nested</dd>
+        <dt>LOOP</dt><dd>Without a <code>DO</code>: start the whole macro over. Runs until it is stopped</dd>
+        <dt># comment</dt><dd>Ignored</dd>
+      </dl>
+      <div class="note">
+        <b>Keys:</b> a–z, 0–9, F1–F12, ENTER, ESC, TAB, SPACE, BACKSPACE, DELETE, INSERT,
+        UP, DOWN, LEFT, RIGHT, HOME, END, PAGEUP, PAGEDOWN, CAPSLOCK, PRINTSCREEN,
+        CTRL, SHIFT, ALT, WIN, MENU
+      </div>
+    </section>
+  </aside>
+</main>
+
+<script>
+const EXAMPLES = {
+  "Spam Up arrow": "# Tap Up arrow until stopped\nKEY UP\nDELAY 35\nLOOP\n",
+  "Auto clicker": "# Left click 10x per second until stopped\nCLICK\nDELAY 100\nLOOP\n",
+  "Mouse jiggler": "# Nudge the mouse every 30 s so the PC stays awake\nMOVE 5 0\nDELAY 100\nMOVE -5 0\nDELAY 30000\nLOOP\n",
+  "Open Notepad and type": "KEY WIN+r\nDELAY 400\nSTRINGLN notepad\nDELAY 1000\nSTRINGLN Hello from my macro pad!\n",
+  "Copy, switch window, paste": "KEY CTRL+C\nDELAY 100\nKEY ALT+TAB\nDELAY 300\nKEY CTRL+V\nKEY ENTER\n",
+  "Repeat a block": "# Open Notepad once, then type 5 numbered lines\nKEY WIN+r\nDELAY 400\nSTRINGLN notepad\nDELAY 1000\nDO 5\n  STRING line\n  KEY ENTER\n  DELAY 200\nLOOP\n# then scroll down 3x, forever, until stopped\nDO\n  DO 3\n    SCROLL -1\n    DELAY 100\n  LOOP\n  DELAY 2000\nLOOP\n",
+  "Lock screen": "KEY WIN+l\n",
+  "Drag mouse": "MOUSEDOWN LEFT\nMOVE 200 0\nMOVE 0 150\nMOUSEUP LEFT\n",
+};
+
+// Must match pinAllowed() in src/main.cpp.
+const GPIOS = [...Array(19).keys(), 21, 38, 39, 40, 41, 42, 43, 44, 47];
+const GPIO_NOTE = { 0: "BOOT button", 43: "TX", 44: "RX" };
+const MAX_SLOTS = 8;
+const FIRMWARE_ID = "macro-v2";
+
+const $ = id => document.getElementById(id);
+const code = $("code"), gutter = $("gutter"), msgs = $("msgs"), log = $("log");
+let port = null, writer = null, connected = false;
+let pending = null;     // { kind, lines, resolve, reject, timer }
+let slots = [{ pin: 13, hold: false, text: "" }];
+let cur = 0;
+let slotErrors = new Map();  // slot index -> Set of line numbers (0 = the pin itself)
+let runningSlot = -1;
+let deviceSnap = null;  // slots as last loaded from / saved to the device
+let deviceSavedAt = "";
+
+const trimText = t => t.replace(/\r/g, "").replace(/\n+$/, "");
+const snapshot = list => JSON.stringify(list.map(s => [s.pin, s.hold, trimText(s.text)]));
+const pinLabel = i => `IO${slots[i].pin}`;
+
+function nowStamp() {
+  const d = new Date(), z = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`;
+}
+
+function renderSaved() {
+  const el = $("saved");
+  if (deviceSnap === null) { el.innerHTML = ""; return; }
+  const when = deviceSavedAt ? `<b>${deviceSavedAt}</b>` : "<b>unknown</b>";
+  const dirty = snapshot(slots) !== deviceSnap;
+  el.innerHTML = `On device: saved ${when}` + (dirty ? `<span class="dirty">● unsaved edits</span>` : "");
+}
+
+for (const name of Object.keys(EXAMPLES)) {
+  const o = document.createElement("option");
+  o.value = o.textContent = name;
+  $("examples").appendChild(o);
+}
+
+// ── Pins ──
+function renderPins() {
+  const box = $("pins");
+  box.innerHTML = "";
+  slots.forEach((s, i) => {
+    const b = document.createElement("button");
+    b.className = "pin" + (i === cur ? " sel" : "");
+    const mark = slotErrors.has(i) ? "err" : runningSlot === i ? "run" : "";
+    b.innerHTML = (mark ? `<span class="mark ${mark}"></span>` : "") +
+      `<span>IO${s.pin}</span><span class="mode">${s.hold ? "Hold" : "Toggle"}</span>`;
+    b.onclick = () => select(i);
+    box.appendChild(b);
+  });
+  const add = document.createElement("button");
+  add.textContent = "+ Add pin";
+  add.disabled = slots.length >= MAX_SLOTS;
+  add.onclick = addPin;
+  box.appendChild(add);
+
+  const used = new Set(slots.filter((_, i) => i !== cur).map(s => s.pin));
+  const sel = $("pinGpio");
+  sel.innerHTML = "";
+  for (const g of GPIOS) {
+    const o = document.createElement("option");
+    o.value = g;
+    o.textContent = `GPIO${g}` + (GPIO_NOTE[g] ? ` (${GPIO_NOTE[g]})` : "") + (used.has(g) ? " — in use" : "");
+    o.disabled = used.has(g);
+    sel.appendChild(o);
+  }
+  sel.value = slots[cur].pin;
+  $("pinMode").value = slots[cur].hold ? "hold" : "toggle";
+  $("btnRemove").disabled = slots.length <= 1;
+}
+
+function select(i) {
+  cur = i;
+  code.value = slots[i].text;
+  code.scrollTop = 0;
+  renderPins();
+  renderGutter();
+}
+
+function addPin() {
+  const used = new Set(slots.map(s => s.pin));
+  const pin = GPIOS.find(g => g !== 0 && !used.has(g));
+  slots.push({ pin, hold: false, text: "" });
+  select(slots.length - 1);
+  renderSaved();
+}
+
+function clearErrors(i) {
+  if (slotErrors.delete(i)) renderPins();
+}
+
+$("pinGpio").onchange = e => { slots[cur].pin = +e.target.value; clearErrors(cur); renderPins(); renderSaved(); };
+$("pinMode").onchange = e => { slots[cur].hold = e.target.value === "hold"; renderPins(); renderSaved(); };
+$("btnRemove").onclick = () => {
+  if (slots.length <= 1) return;
+  slots.splice(cur, 1);
+  slotErrors = new Map();
+  select(Math.min(cur, slots.length - 1));
+  renderSaved();
+};
+
+// ── Editor gutter ──
+function renderGutter() {
+  const n = code.value.split("\n").length;
+  const errs = slotErrors.get(cur) || new Set();
+  let html = "";
+  for (let i = 1; i <= n; i++) html += errs.has(i) ? `<span class="err">${i}</span>\n` : `${i}\n`;
+  gutter.innerHTML = html;
+  gutter.scrollTop = code.scrollTop;
+}
+code.addEventListener("input", () => {
+  slots[cur].text = code.value;
+  clearErrors(cur);
+  renderGutter();
+  renderSaved();
+});
+code.addEventListener("scroll", () => { gutter.scrollTop = code.scrollTop; });
+code.addEventListener("keydown", e => {
+  if (e.key === "Tab") { e.preventDefault(); document.execCommand("insertText", false, "  "); }
+  if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); if (connected) save(); }
+});
+
+function setMsgs(items) {
+  msgs.innerHTML = "";
+  for (const [cls, text] of items) {
+    const d = document.createElement("div");
+    d.className = cls;
+    d.textContent = text;
+    msgs.appendChild(d);
+  }
+}
+
+function setStatus(text, state) {
+  $("status").textContent = text;
+  $("dot").className = "dot" + (state ? " " + state : "");
+}
+
+function setConnected(on) {
+  connected = on;
+  for (const id of ["btnLoad", "btnSave", "btnRun", "btnStop"]) $(id).disabled = !on;
+  $("btnConnect").textContent = on ? "Disconnect" : "Connect";
+  $("btnConnect").classList.toggle("primary", !on);
+  setRunning(-1);
+}
+
+function setRunning(i) {
+  runningSlot = i;
+  if (!connected) setStatus("Not connected", "");
+  else if (i < 0) setStatus("Connected — idle", "on");
+  else setStatus(`Connected — running ${i < slots.length ? pinLabel(i) : "pin " + (i + 1)}`, "run");
+  renderPins();
+}
+
+function addLog(line) {
+  log.textContent += line + "\n";
+  if (log.textContent.length > 20000) log.textContent = log.textContent.slice(-10000);
+  log.scrollTop = log.scrollHeight;
+}
+
+// ── Serial ──
+async function connect() {
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    // TinyUSB CDC drops output until DTR is set; keep RTS low to avoid the bootloader-reset sequence
+    await port.setSignals({ dataTerminalReady: true, requestToSend: false });
+  } catch (e) {
+    if (e.name !== "NotFoundError") setMsgs([["err", "Could not open port: " + e.message]]);
+    port = null;
+    return;
+  }
+  writer = port.writable.getWriter();
+  readLoop();
+  let pong = null;
+  for (let i = 0; i < 3 && !pong; i++) {
+    try { pong = await request("ping", "\n@PING\n", 800); } catch {}
+  }
+  if (!pong) {
+    setMsgs([["err", "Port opened, but the macro firmware did not answer. Is this the right port? If the board is new, install the firmware first (side panel)."]]);
+    await disconnect();
+    return;
+  }
+  if (pong.split(" ")[1] !== FIRMWARE_ID) {
+    setMsgs([["err", "The board runs an older firmware without pin settings. Install the current firmware (side panel), then connect again."]]);
+    await disconnect();
+    return;
+  }
+  setConnected(true);
+  await load();
+}
+
+async function disconnect() {
+  connected = false;
+  try { writer && writer.releaseLock(); } catch {}
+  try { port && port.readable && port.readable.locked && reader && await reader.cancel(); } catch {}
+  try { port && await port.close(); } catch {}
+  port = writer = null;
+  deviceSnap = null;
+  renderSaved();
+  setConnected(false);
+}
+
+let reader = null;
+async function readLoop() {
+  const decoder = new TextDecoder();
+  let buf = "";
+  try {
+    while (port && port.readable) {
+      reader = port.readable.getReader();
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          let nl;
+          while ((nl = buf.indexOf("\n")) >= 0) {
+            const line = buf.slice(0, nl).replace(/\r$/, "");
+            buf = buf.slice(nl + 1);
+            onLine(line);
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      if (!connected) break;
+    }
+  } catch (e) {
+    addLog("! " + e.message);
+  }
+  if (connected) { setMsgs([["err", "Device disconnected."]]); await disconnect(); }
+}
+
+function onLine(line) {
+  addLog(line);
+  const st = line.match(/^@STATE running (\d+)$/);
+  if (st) setRunning(+st[1]);
+  if (line === "@STATE idle") setRunning(-1);
+  if (!pending) return;
+
+  const p = pending;
+  if (p.kind === "ping" && line.startsWith("@PONG")) return finish(line);
+  if (p.kind === "get") {
+    if (line.startsWith("@SAVED ")) { p.savedAt = line.slice(7); return; }
+    if (line === "@BEGIN") { p.collecting = true; return; }
+    if (line === "@END")   return finish({ slots: p.lines, savedAt: p.savedAt || "" });
+    if (!p.collecting) return;
+    const m = line.match(/^@SLOT (\d+) (toggle|hold)$/);
+    if (m) p.lines.push({ pin: +m[1], hold: m[2] === "hold", text: "" });
+    else if (p.lines.length) p.lines[p.lines.length - 1].text += line + "\n";
+  }
+  if (p.kind === "put") {
+    const m = line.match(/^@ERR (-?\d+) (\d+) (.*)$/);
+    if (m) p.lines.push([+m[1], +m[2], m[3]]);
+    if (line.startsWith("@OK"))  return finish({ ok: true, msg: line.slice(4), errors: p.lines });
+    if (line === "@FAIL")        return finish({ ok: false, errors: p.lines });
+  }
+}
+
+function finish(result) {
+  const p = pending;
+  pending = null;
+  clearTimeout(p.timer);
+  p.resolve(result);
+}
+
+async function send(text) {
+  const bytes = new TextEncoder().encode(text);
+  for (let i = 0; i < bytes.length; i += 64) {
+    await writer.write(bytes.slice(i, i + 64));
+    if (bytes.length > 64) await new Promise(r => setTimeout(r, 4));
+  }
+}
+
+function request(kind, payload, timeoutMs = 4000) {
+  if (pending) return Promise.reject(new Error("busy"));
+  return new Promise((resolve, reject) => {
+    pending = { kind, lines: [], resolve, reject,
+                timer: setTimeout(() => { pending = null; reject(new Error("timeout")); }, timeoutMs) };
+    send(payload).catch(e => { clearTimeout(pending.timer); pending = null; reject(e); });
+  });
+}
+
+// ── Actions ──
+async function load() {
+  try {
+    const res = await request("get", "@GET\n");
+    slots = res.slots.length ? res.slots.map(s => ({ ...s, text: trimText(s.text) + "\n" }))
+                             : [{ pin: 13, hold: false, text: "" }];
+    deviceSnap = snapshot(res.slots);
+    deviceSavedAt = res.savedAt;
+    slotErrors = new Map();
+    select(Math.min(cur, slots.length - 1));
+    renderSaved();
+    setMsgs([["ok", `Loaded ${res.slots.length} pin(s) from device` + (res.savedAt ? " (saved " + res.savedAt + ")." : ".")]]);
+  } catch (e) {
+    setMsgs([["err", "Load failed: " + e.message]]);
+  }
+}
+
+async function save() {
+  for (let i = 0; i < slots.length; i++) {
+    if (slots[i].text.split("\n").some(l => l.trim().startsWith("@"))) {
+      select(i);
+      setMsgs([["err", `${pinLabel(i)}: lines cannot start with @.`]]);
+      return;
+    }
+  }
+  const pins = slots.map(s => s.pin);
+  if (new Set(pins).size !== pins.length) {
+    setMsgs([["err", "Two pins use the same GPIO."]]);
+    return;
+  }
+  let payload = "";
+  for (const s of slots) {
+    payload += `@SLOT ${s.pin} ${s.hold ? "hold" : "toggle"}\n`;
+    const t = trimText(s.text);
+    if (t) payload += t + "\n";
+  }
+  try {
+    const stamp = nowStamp();
+    const res = await request("put", `@PUT ${stamp}\n` + payload + "@END\n", 8000);
+    slotErrors = new Map();
+    for (const [s, line] of res.errors) {
+      if (s < 0) continue;
+      if (!slotErrors.has(s)) slotErrors.set(s, new Set());
+      slotErrors.get(s).add(line);
+    }
+    renderPins();
+    renderGutter();
+    if (res.ok) {
+      deviceSnap = snapshot(slots);
+      deviceSavedAt = stamp;
+      renderSaved();
+      setMsgs([["ok", `Saved to device at ${stamp} (` + res.msg.replace(/^saved /, "") + "). Press a pin's button to run its macro."]]);
+    } else {
+      setMsgs([["err", "Not saved. Fix these:"], ...res.errors.map(([s, n, m]) => {
+        const where = s < 0 ? "" : s < slots.length ? pinLabel(s) : `pin ${s + 1}`;
+        return ["err", "  " + [where, n ? `line ${n}` : ""].filter(Boolean).join(" ") + (where ? ": " : "") + m];
+      })]);
+      const first = res.errors.find(([s]) => s >= 0 && s < slots.length);
+      if (first && first[0] !== cur) select(first[0]);
+    }
+  } catch (e) {
+    setMsgs([["err", "Save failed: " + e.message]]);
+  }
+}
+
+$("btnConnect").onclick = () => connected ? disconnect() : connect();
+$("btnLoad").onclick = load;
+$("btnSave").onclick = save;
+$("btnRun").onclick = () => {
+  const i = cur;
+  const note = snapshot(slots) !== deviceSnap ? " It runs the version saved on the device; save first to test your edits." : "";
+  setMsgs([["ok", `Running ${pinLabel(i)}'s macro in 3 s — click into the window you want to test in.` + note]]);
+  setTimeout(() => connected && send(`@RUN ${i}\n`), 3000);
+};
+$("btnStop").onclick = () => send("@STOP\n");
+
+function setText(text, msg) {
+  code.value = slots[cur].text = text;
+  clearErrors(cur);
+  renderGutter();
+  renderSaved();
+  setMsgs([["", msg]]);
+}
+
+$("examples").onchange = e => {
+  const v = e.target.value;
+  if (!v) return;
+  setText(EXAMPLES[v], `Example loaded into ${pinLabel(cur)}. Click “Save to device” to use it.`);
+  e.target.value = "";
+};
+
+$("btnExport").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([code.value], { type: "text/plain" }));
+  a.download = `macro-io${slots[cur].pin}.txt`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+$("btnOpen").onclick = () => $("fileInput").click();
+$("fileInput").onchange = async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  setText(await f.text(), `Opened ${f.name} into ${pinLabel(cur)}. Click “Save to device” to use it.`);
+  e.target.value = "";
+};
+
+// ── Firmware install (only on the published page, which carries manifest.json) ──
+fetch("manifest.json").then(r => r.ok ? r.json() : null).then(m => {
+  if (!m) return;
+  $("fwHosted").hidden = false;
+  $("fwLocal").hidden = true;
+  $("fwVersion").textContent = "Version " + m.version;
+}).catch(() => {});
+$("installer").addEventListener("click", () => { if (connected) disconnect(); }, true);
+
+if (!("serial" in navigator)) {
+  $("noSerial").hidden = false;
+  $("btnConnect").disabled = true;
+}
+navigator.serial && navigator.serial.addEventListener("disconnect", e => { if (e.target === port) disconnect(); });
+select(0);
+</script>
+</body>
+</html>

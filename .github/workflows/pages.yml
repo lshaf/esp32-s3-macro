@@ -1,0 +1,81 @@
+name: Build and publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio/packages
+            ~/.platformio/platforms
+            ~/.cache/pip
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+
+      - name: Build firmware
+        run: pio run -e esp32-s3-supermini
+
+      - name: Assemble site
+        run: |
+          VERSION="$(date -u +%Y.%m.%d)-${GITHUB_SHA::7}"
+          mkdir -p _site/firmware
+          cp -r web/. _site/
+          cp .pio/build/esp32-s3-supermini/esp32-s3-macro.bin _site/firmware/
+          cat > _site/manifest.json <<EOF
+          {
+            "name": "ESP32-S3 Macro",
+            "version": "$VERSION",
+            "new_install_prompt_erase": true,
+            "new_install_improv_wait_time": 0,
+            "builds": [
+              {
+                "chipFamily": "ESP32-S3",
+                "parts": [{ "path": "firmware/esp32-s3-macro.bin", "offset": 0 }]
+              }
+            ]
+          }
+          EOF
+          cat _site/manifest.json
+          ls -laR _site
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: esp32-s3-macro-firmware
+          path: _site/firmware/esp32-s3-macro.bin
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,21 @@
+# PlatformIO
+.pio/
+.pioenvs/
+.piolibdeps/
+compile_commands.json
+
+# Editors
+.vscode/
+.idea/
+*.swp
+
+# Python
+__pycache__/
+
+# Pages build output
+_site/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
